@@ -33,8 +33,9 @@ def get_available_models():
         ]
         flash_models = [m for m in all_models if "flash" in m.lower() or "lite" in m.lower()]
         return flash_models + [m for m in all_models if m not in flash_models]
-    except Exception:
-        return ["gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+    except Exception as e:
+        print("⚠️ 讀取 Gemini 模型清單失敗:", e)
+        return ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
 
 AVAILABLE_MODELS = get_available_models()
 
@@ -43,10 +44,12 @@ def get_direct_replies(media_id):
         f"{BASE_URL}/{media_id}/replies",
         params={"fields": "id,text,username", "access_token": THREADS_ACCESS_TOKEN},
     ).json()
+    if "error" in res:
+        print("⚠️ 讀取留言失敗:", res["error"])
     return res.get("data", [])
 
 def generate_ai_reply(context_text):
-    for model_name in AVAILABLE_MODELS:
+    for model_name in AVAILABLE_MODELS[:5]:
         try:
             response = gemini_client.models.generate_content(
                 model=model_name,
@@ -57,7 +60,8 @@ def generate_ai_reply(context_text):
                 ),
             )
             return response.text.strip()[:490]
-        except Exception:
+        except Exception as e:
+            print(f"⚠️ 模型 {model_name} 失敗: {e}")
             continue
     return None
 
@@ -80,6 +84,8 @@ def publish_reply(reply_to_id, reply_text):
         f"{BASE_URL}/me/threads_publish",
         data={"creation_id": creation_id, "access_token": THREADS_ACCESS_TOKEN},
     ).json()
+    if "id" not in publish_res:
+        print("❌ 發佈回覆失敗:", publish_res)
     return "id" in publish_res
 
 def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
@@ -88,7 +94,7 @@ def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
     replies = get_direct_replies(parent_id)
     for r in replies:
         rid = r.get("id")
-        user = r.get("username", "")
+        user = r.get("username", "unknown")
         text = r.get("text", "")
         if not rid or not text:
             continue
@@ -104,6 +110,7 @@ def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
         )
 
         if not is_bot and not bot_already_replied:
+            print(f"🔎 發現未回覆留言 @{user}: {text[:30]}")
             history_str = "\n".join(new_history)
             prompt = (
                 f"Original PetCheck Post: {post_text}\n\n"
@@ -119,10 +126,15 @@ def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
 
 def main():
     print("☁️ PetCheck 雲端機械人開始掃描...")
-    posts = requests.get(
+    res = requests.get(
         f"{BASE_URL}/me/threads",
         params={"fields": "id,text", "limit": 8, "access_token": THREADS_ACCESS_TOKEN},
-    ).json().get("data", [])
+    ).json()
+    if "error" in res:
+        print("❌ 讀取帖文失敗:", res["error"])
+        return
+    posts = res.get("data", [])
+    print(f"📌 共掃描到 {len(posts)} 個帖文")
 
     for post in posts:
         process_replies_recursive(post["id"], post.get("text", ""), [], depth=0)
