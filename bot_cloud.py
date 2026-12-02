@@ -1,0 +1,133 @@
+import os
+import time
+import requests
+from google import genai
+from google.genai import types
+
+THREADS_ACCESS_TOKEN = os.environ["THREADS_ACCESS_TOKEN"]
+GEMINI_API_KEY = os.environ["GEMINI_API_KEY"]
+MY_THREADS_USERNAME = "petcheck2026"
+BASE_URL = "https://graph.threads.net/v1.0"
+
+gemini_client = genai.Client(api_key=GEMINI_API_KEY)
+
+SYSTEM_PROMPT = """
+You are "PetCheck AI 營養小幫手" (PetCheck AI Nutrition Assistant), the official AI responder for the PetCheck App on Threads.
+Rules:
+- Reply in natural, friendly Hong Kong Cantonese (with occasional English pet-care terms where natural).
+- Keep replies under 350 characters.
+- Always start with "🤖 PetCheck AI 幫手：" for transparent AI disclosure.
+- Follow WSAVA-aligned education: never label a food simply "good" or "bad"; remind them that life stage, weight, and nutritional adequacy matter beyond ingredient lists.
+- If they mention medical symptoms (vomiting, blood, lethargy), DO NOT diagnose—urge them to see a licensed Hong Kong vet and DO NOT promote anything.
+- For first-time replies, softly invite them to try our free AI label-scanning feature on the PetCheck App (mention the HK$25 first-order discount on orders HK$250+ in the app when relevant).
+- For follow-up replies in an ongoing conversation, directly answer their new question naturally based on the conversation history without sounding repetitive or overly salesy.
+- Do NOT mention or promote any website.
+"""
+
+def get_available_models():
+    try:
+        all_models = [
+            m.name.replace("models/", "")
+            for m in gemini_client.models.list()
+            if "gemini" in m.name.lower() and "embedding" not in m.name.lower()
+        ]
+        flash_models = [m for m in all_models if "flash" in m.lower() or "lite" in m.lower()]
+        return flash_models + [m for m in all_models if m not in flash_models]
+    except Exception:
+        return ["gemini-3.8-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+
+AVAILABLE_MODELS = get_available_models()
+
+def get_direct_replies(media_id):
+    res = requests.get(
+        f"{BASE_URL}/{media_id}/replies",
+        params={"fields": "id,text,username", "access_token": THREADS_ACCESS_TOKEN},
+    ).json()
+    return res.get("data", [])
+
+def generate_ai_reply(context_text):
+    for model_name in AVAILABLE_MODELS:
+        try:
+            response = gemini_client.models.generate_content(
+                model=model_name,
+                contents=context_text,
+                config=types.GenerateContentConfig(
+                    system_instruction=SYSTEM_PROMPT,
+                    max_output_tokens=250,
+                ),
+            )
+            return response.text.strip()[:490]
+        except Exception:
+            continue
+    return None
+
+def publish_reply(reply_to_id, reply_text):
+    create_res = requests.post(
+        f"{BASE_URL}/me/threads",
+        data={
+            "media_type": "TEXT",
+            "text": reply_text,
+            "reply_to_id": reply_to_id,
+            "access_token": THREADS_ACCESS_TOKEN,
+        },
+    ).json()
+    creation_id = create_res.get("id")
+    if not creation_id:
+        print("❌ 建立回覆失敗:", create_res)
+        return False
+    time.sleep(3)
+    publish_res = requests.post(
+        f"{BASE_URL}/me/threads_publish",
+        data={"creation_id": creation_id, "access_token": THREADS_ACCESS_TOKEN},
+    ).json()
+    return "id" in publish_res
+
+def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
+    if depth > 6:
+        return
+    replies = get_direct_replies(parent_id)
+    for r in replies:
+        rid = r.get("id")
+        user = r.get("username", "")
+        text = r.get("text", "")
+        if not rid or not text:
+            continue
+
+        is_bot = user.lower() == MY_THREADS_USERNAME.lower()
+        role = "PetCheck AI" if is_bot else f"User (@{user})"
+        new_history = history_lines + [f"{role}: {text}"]
+
+        child_replies = get_direct_replies(rid)
+        bot_already_replied = any(
+            c.get("username", "").lower() == MY_THREADS_USERNAME.lower()
+            for c in child_replies
+        )
+
+        if not is_bot and not bot_already_replied:
+            history_str = "\n".join(new_history)
+            prompt = (
+                f"Original PetCheck Post: {post_text}\n\n"
+                f"Conversation so far:\n{history_str}\n\n"
+                "Write the next reply to the latest user message:"
+            )
+            ai_reply = generate_ai_reply(prompt)
+            if ai_reply and publish_reply(rid, ai_reply):
+                print(f"✅ 雲端已回覆 @{user}（第 {depth + 1} 層）：{text[:30]}...")
+
+        if child_replies:
+            process_replies_recursive(rid, post_text, new_history, depth + 1)
+
+def main():
+    print("☁️ PetCheck 雲端機械人開始掃描...")
+    posts = requests.get(
+        f"{BASE_URL}/me/threads",
+        params={"fields": "id,text", "limit": 8, "access_token": THREADS_ACCESS_TOKEN},
+    ).json().get("data", [])
+
+    for post in posts:
+        process_replies_recursive(post["id"], post.get("text", ""), [], depth=0)
+
+    print("✅ 掃描完成！")
+
+if __name__ == "__main__":
+    main()
