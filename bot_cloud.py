@@ -18,38 +18,49 @@ Rules:
 - Keep replies under 350 characters.
 - Always start with "🤖 PetCheck AI 幫手：" for transparent AI disclosure.
 - Follow WSAVA-aligned education: never label a food simply "good" or "bad"; remind them that life stage, weight, and nutritional adequacy matter beyond ingredient lists.
-- If they mention medical symptoms (vomiting, blood, lethargy), DO NOT diagnose—urge them to see a licensed Hong Kong vet and DO NOT promote anything.
+- If they mention medical symptoms (vomiting, blood, lethargy, diarrhea with blood), DO NOT diagnose—urge them to see a licensed Hong Kong vet and DO NOT promote anything.
 - For first-time replies, softly invite them to try our free AI label-scanning feature on the PetCheck App (mention the HK$25 first-order discount on orders HK$250+ in the app when relevant).
-- For follow-up replies in an ongoing conversation, directly answer their new question naturally based on the conversation history without sounding repetitive or overly salesy.
-- Do NOT mention or promote any website.
+- For follow-up replies in an ongoing conversation, directly answer their new question naturally based on the conversation history without repeating the app pitch or sounding salesy.
+- Do NOT mention or promote any website or external links.
 """
 
-def get_available_models():
+def get_candidate_models():
+    # 優先使用最新穩定文字模型，再動態補上其他可用文字模型（自動排除圖片/語音模型）
+    preferred = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.0-flash"]
+    skip_keywords = ("embedding", "image", "imagen", "veo", "tts", "audio", "aqa")
+    dynamic_models = []
     try:
-        all_models = [
-            m.name.replace("models/", "")
-            for m in gemini_client.models.list()
-            if "gemini" in m.name.lower() and "embedding" not in m.name.lower()
-        ]
-        flash_models = [m for m in all_models if "flash" in m.lower() or "lite" in m.lower()]
-        return flash_models + [m for m in all_models if m not in flash_models]
+        for m in gemini_client.models.list():
+            name = m.name.replace("models/", "")
+            low = name.lower()
+            if "gemini" in low and not any(k in low for k in skip_keywords):
+                dynamic_models.append(name)
     except Exception as e:
         print("⚠️ 讀取 Gemini 模型清單失敗:", e)
-        return ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
 
-AVAILABLE_MODELS = get_available_models()
+    seen = set()
+    ordered = []
+    for m in preferred + dynamic_models:
+        if m not in seen:
+            seen.add(m)
+            ordered.append(m)
+    return ordered
+
+CANDIDATE_MODELS = get_candidate_models()
 
 def get_direct_replies(media_id):
     res = requests.get(
         f"{BASE_URL}/{media_id}/replies",
         params={"fields": "id,text,username", "access_token": THREADS_ACCESS_TOKEN},
+        timeout=20,
     ).json()
     if "error" in res:
-        print("⚠️ 讀取留言失敗:", res["error"])
+        print(f"⚠️ 讀取留言失敗 ({media_id}):", res["error"])
+        return []
     return res.get("data", [])
 
 def generate_ai_reply(context_text):
-    for model_name in AVAILABLE_MODELS[:5]:
+    for model_name in CANDIDATE_MODELS[:6]:
         try:
             response = gemini_client.models.generate_content(
                 model=model_name,
@@ -59,10 +70,12 @@ def generate_ai_reply(context_text):
                     max_output_tokens=250,
                 ),
             )
-            return response.text.strip()[:490]
+            if response and response.text:
+                return response.text.strip()[:490]
         except Exception as e:
-            print(f"⚠️ 模型 {model_name} 失敗: {e}")
+            print(f"⚠️ 模型 {model_name} 失敗: {str(e)[:120]}")
             continue
+    print("❌ 所有 Gemini 模型都無法生成回覆（可能 API Key 無效或額度用完）")
     return None
 
 def publish_reply(reply_to_id, reply_text):
@@ -74,19 +87,23 @@ def publish_reply(reply_to_id, reply_text):
             "reply_to_id": reply_to_id,
             "access_token": THREADS_ACCESS_TOKEN,
         },
+        timeout=20,
     ).json()
     creation_id = create_res.get("id")
     if not creation_id:
         print("❌ 建立回覆失敗:", create_res)
         return False
+
     time.sleep(3)
     publish_res = requests.post(
         f"{BASE_URL}/me/threads_publish",
         data={"creation_id": creation_id, "access_token": THREADS_ACCESS_TOKEN},
+        timeout=20,
     ).json()
     if "id" not in publish_res:
         print("❌ 發佈回覆失敗:", publish_res)
-    return "id" in publish_res
+        return False
+    return True
 
 def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
     if depth > 6:
@@ -110,7 +127,7 @@ def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
         )
 
         if not is_bot and not bot_already_replied:
-            print(f"🔎 發現未回覆留言 @{user}: {text[:30]}")
+            print(f"🔎 發現未回覆留言 @{user}（第 {depth + 1} 層）: {text[:30]}")
             history_str = "\n".join(new_history)
             prompt = (
                 f"Original PetCheck Post: {post_text}\n\n"
@@ -119,7 +136,7 @@ def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
             )
             ai_reply = generate_ai_reply(prompt)
             if ai_reply and publish_reply(rid, ai_reply):
-                print(f"✅ 雲端已回覆 @{user}（第 {depth + 1} 層）：{text[:30]}...")
+                print(f"✅ 成功回覆 @{user}: {ai_reply[:40]}...")
 
         if child_replies:
             process_replies_recursive(rid, post_text, new_history, depth + 1)
@@ -128,11 +145,17 @@ def main():
     print("☁️ PetCheck 雲端機械人開始掃描...")
     res = requests.get(
         f"{BASE_URL}/me/threads",
-        params={"fields": "id,text", "limit": 8, "access_token": THREADS_ACCESS_TOKEN},
+        params={"fields": "id,text", "limit": 10, "access_token": THREADS_ACCESS_TOKEN},
+        timeout=20,
     ).json()
+
     if "error" in res:
-        print("❌ 讀取帖文失敗:", res["error"])
+        err = res["error"]
+        print("❌ 讀取帖文失敗:", err)
+        if err.get("code") == 190:
+            print("🚨 原因：THREADS_ACCESS_TOKEN 已經過期或無效，需要去 Meta Developer 重新產生並更新 GitHub Secret！")
         return
+
     posts = res.get("data", [])
     print(f"📌 共掃描到 {len(posts)} 個帖文")
 
@@ -143,3 +166,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
