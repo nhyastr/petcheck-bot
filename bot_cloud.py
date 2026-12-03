@@ -25,7 +25,6 @@ Rules:
 """
 
 def get_candidate_models():
-    # 優先使用最新穩定文字模型，再動態補上其他可用文字模型（自動排除圖片/語音模型）
     preferred = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-flash", "gemini-2.0-flash"]
     skip_keywords = ("embedding", "image", "imagen", "veo", "tts", "audio", "aqa")
     dynamic_models = []
@@ -48,14 +47,18 @@ def get_candidate_models():
 
 CANDIDATE_MODELS = get_candidate_models()
 
-def get_direct_replies(media_id):
+def get_full_conversation(post_id):
     res = requests.get(
-        f"{BASE_URL}/{media_id}/replies",
-        params={"fields": "id,text,username", "access_token": THREADS_ACCESS_TOKEN},
+        f"{BASE_URL}/{post_id}/conversation",
+        params={
+            "fields": "id,text,username,timestamp,replied_to",
+            "reverse": "false",
+            "access_token": THREADS_ACCESS_TOKEN,
+        },
         timeout=20,
     ).json()
     if "error" in res:
-        print(f"⚠️ 讀取留言失敗 ({media_id}):", res["error"])
+        print(f"⚠️ 讀取對話失敗 ({post_id}):", res["error"])
         return []
     return res.get("data", [])
 
@@ -75,7 +78,6 @@ def generate_ai_reply(context_text):
         except Exception as e:
             print(f"⚠️ 模型 {model_name} 失敗: {str(e)[:120]}")
             continue
-    print("❌ 所有 Gemini 模型都無法生成回覆（可能 API Key 無效或額度用完）")
     return None
 
 def publish_reply(reply_to_id, reply_text):
@@ -105,44 +107,59 @@ def publish_reply(reply_to_id, reply_text):
         return False
     return True
 
-def process_replies_recursive(parent_id, post_text, history_lines, depth=0):
-    if depth > 6:
+def build_history(msg, by_id):
+    chain = []
+    curr = msg
+    visited = set()
+    while curr and curr["id"] not in visited:
+        visited.add(curr["id"])
+        user = curr.get("username", "unknown")
+        role = "PetCheck AI" if user.lower() == MY_THREADS_USERNAME.lower() else f"User (@{user})"
+        chain.append(f"{role}: {curr.get('text', '')}")
+        parent_id = curr.get("replied_to", {}).get("id")
+        curr = by_id.get(parent_id)
+    chain.reverse()
+    return "\n".join(chain)
+
+def process_post_conversation(post):
+    pid = post["id"]
+    post_text = post.get("text", "")
+    messages = get_full_conversation(pid)
+    if not messages:
         return
-    replies = get_direct_replies(parent_id)
-    for r in replies:
-        rid = r.get("id")
-        user = r.get("username", "unknown")
-        text = r.get("text", "")
-        if not rid or not text:
+
+    by_id = {m["id"]: m for m in messages if m.get("id")}
+
+    # 找出所有已經被 @petcheck2026 回覆過嘅留言 ID
+    replied_by_bot_ids = {
+        m.get("replied_to", {}).get("id")
+        for m in messages
+        if m.get("username", "").lower() == MY_THREADS_USERNAME.lower()
+        and m.get("replied_to", {}).get("id")
+    }
+
+    for m in messages:
+        mid = m.get("id")
+        user = m.get("username", "")
+        text = m.get("text", "")
+        if not mid or not text:
             continue
 
         is_bot = user.lower() == MY_THREADS_USERNAME.lower()
-        role = "PetCheck AI" if is_bot else f"User (@{user})"
-        new_history = history_lines + [f"{role}: {text}"]
-
-        child_replies = get_direct_replies(rid)
-        bot_already_replied = any(
-            c.get("username", "").lower() == MY_THREADS_USERNAME.lower()
-            for c in child_replies
-        )
-
-        if not is_bot and not bot_already_replied:
-            print(f"🔎 發現未回覆留言 @{user}（第 {depth + 1} 層）: {text[:30]}")
-            history_str = "\n".join(new_history)
+        if not is_bot and mid not in replied_by_bot_ids:
+            print(f"🔎 發現未回覆留言 @{user}: {text[:35]}")
+            history_str = build_history(m, by_id)
             prompt = (
                 f"Original PetCheck Post: {post_text}\n\n"
                 f"Conversation so far:\n{history_str}\n\n"
                 "Write the next reply to the latest user message:"
             )
             ai_reply = generate_ai_reply(prompt)
-            if ai_reply and publish_reply(rid, ai_reply):
+            if ai_reply and publish_reply(mid, ai_reply):
                 print(f"✅ 成功回覆 @{user}: {ai_reply[:40]}...")
 
-        if child_replies:
-            process_replies_recursive(rid, post_text, new_history, depth + 1)
-
 def main():
-    print("☁️ PetCheck 雲端機械人開始掃描...")
+    print("☁️ PetCheck 雲端機械人開始掃描（全對話模式）...")
     res = requests.get(
         f"{BASE_URL}/me/threads",
         params={"fields": "id,text", "limit": 10, "access_token": THREADS_ACCESS_TOKEN},
@@ -150,20 +167,16 @@ def main():
     ).json()
 
     if "error" in res:
-        err = res["error"]
-        print("❌ 讀取帖文失敗:", err)
-        if err.get("code") == 190:
-            print("🚨 原因：THREADS_ACCESS_TOKEN 已經過期或無效，需要去 Meta Developer 重新產生並更新 GitHub Secret！")
+        print("❌ 讀取帖文失敗:", res["error"])
         return
 
     posts = res.get("data", [])
     print(f"📌 共掃描到 {len(posts)} 個帖文")
 
     for post in posts:
-        process_replies_recursive(post["id"], post.get("text", ""), [], depth=0)
+        process_post_conversation(post)
 
     print("✅ 掃描完成！")
 
 if __name__ == "__main__":
     main()
-    
