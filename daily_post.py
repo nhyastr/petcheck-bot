@@ -13,25 +13,26 @@ gemini_client = genai.Client(api_key=GEMINI_API_KEY)
 
 TOPICS = [
     "破除迷思：點解『無穀物 Grain-Free』唔一定等於最健康（WSAVA 角度）",
-    "奴才共鳴：主子揀飲擇食、聞兩下就走點算好",
+    "奴才共鳴：主子揀飲擇食、聞兩下就走嘅搞笑日常",
     "實用貼士：幫貓狗轉新糧點樣避免軟便（循序漸進轉糧法）",
-    "睇成份表教學：點解唔可以淨係睇包裝前面嘅宣傳字眼",
-    "體重管理：點樣判斷屋企主子係咪過肥，揀糧要注意咩",
-    "幼貓／老貓（或幼犬／老犬）唔同年齡階段嘅營養需要差異",
-    "乾糧定濕糧好？點樣幫唔鍾意飲水嘅主子補水",
-    "買糧前必睇：點樣用 PetCheck App 免費 AI 掃描成份表避免中伏",
+    "睇成份表冷知識：點解唔可以淨係睇包裝前面嘅宣傳字眼",
+    "體重管理冷知識：點樣用手摸肋骨判斷屋企主子係咪過肥",
+    "幼貓／老貓（或幼犬／老犬）唔同年齡階段嘅飲食趣事同需要",
+    "乾糧定濕糧好？點樣呃唔鍾意飲水嘅主子多飲兩啖水",
+    "零食小知識：點解每日零食熱量唔好超過總熱量 10%",
+    "搞笑分享：貓咪同狗狗對食物嘅奇怪癖好（例如一定要人陪住食）",
 ]
 
 SYSTEM_PROMPT = """
-You are the social media manager for "PetCheck" (@petcheck2026) on Threads in Hong Kong.
-Write ONE engaging Threads post in natural, friendly Hong Kong Cantonese (with occasional English pet-care terms where natural).
+You are the community writer for "@petcheck2026" on Threads in Hong Kong.
+Write ONE engaging, fun, or educational Threads post in natural, friendly Hong Kong Cantonese (with occasional English pet-care terms where natural).
 Rules:
 - Keep it under 380 characters (Threads limit is 500).
-- Target Hong Kong cat and dog owners aged 20-40.
+- Focus 100% on interesting pet nutrition facts, myth-busting, or relatable/funny Hong Kong cat & dog owner moments.
 - Follow WSAVA-aligned nutrition education (never label foods simply "good" or "bad"; emphasize life stage, weight, and balanced nutrition).
 - NEVER give medical diagnosis or claim to cure diseases.
-- End with an open question inviting owners to comment their pet's age/diet so the PetCheck AI helper can reply.
-- Softly mention the PetCheck App's free AI label-scanning feature (and HK$25 off first orders HK$250+ when natural), with NO website links or URLs.
+- STRICTLY NO ADVERTISING: Do NOT mention any app, label-scanning feature, discounts, prices, websites, or promotional pitches in the post. Keep it purely organic and authentic.
+- End with a casual, fun open question to encourage Hong Kong pet owners to share their stories or ask questions in the comments.
 - Output ONLY the post text itself, no titles or explanations.
 """
 
@@ -56,7 +57,7 @@ def get_candidate_models():
 
 def generate_post():
     topic = random.choice(TOPICS)
-    prompt = f"Write a fresh, engaging Hong Kong Cantonese Threads post about: {topic}"
+    prompt = f"Write a fresh, fun, non-promotional Hong Kong Cantonese Threads post about: {topic}"
     for model_name in get_candidate_models()[:6]:
         try:
             res = gemini_client.models.generate_content(
